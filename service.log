@@ -10,3 +10,25 @@ Ensure the Arduino is connected and the Serial Monitor is closed.
 2026-05-12 09:09:01  INFO      Audio subsystem initialised.
 2026-05-12 09:09:01  INFO      Hardware service started on COM7 @ 9600 baud
 2026-05-12 09:10:23  INFO      Shutdown requested — closing serial port.
+2026-05-12 09:10:25  INFO      Database initialised at system.db
+2026-05-12 09:10:25  INFO      Audio subsystem initialised.
+2026-05-12 09:10:25  INFO      Hardware service started on COM7 @ 9600 baud
+2026-05-12 09:10:50  INFO      ACCESS GRANTED  │ Amrik (B9 50 F0 16) at 2026-05-12 09:10:50
+2026-05-12 09:10:58  INFO      ACCESS GRANTED  │ Amrik (B9 50 F0 16) at 2026-05-12 09:10:58
+2026-05-12 09:12:51  INFO      ACCESS GRANTED  │ bepro (63 F8 23 2D) at 2026-05-12 09:12:51
+2026-05-12 09:12:52  INFO      ACCESS GRANTED  │ bepro (63 F8 23 2D) at 2026-05-12 09:12:52
+2026-05-12 09:27:58  INFO      Database initialised.
+2026-05-12 09:27:58  INFO      Audio subsystem initialised.
+2026-05-12 09:27:58  INFO      Hardware service running on COM7 @ 9600 baud. Press Ctrl+C to stop.
+2026-05-12 09:29:59  INFO      Serial port closed.
+2026-05-12 09:30:31  INFO      Database initialised.
+2026-05-12 09:30:31  INFO      Audio subsystem initialised.
+2026-05-12 09:30:31  INFO      Hardware service running on COM7 @ 9600 baud. Press Ctrl+C to stop.
+2026-05-12 09:31:30  WARNING   UNKNOWN TAG  │ B9 50 F0 16 — pending registration
+2026-05-12 09:31:42  WARNING   UNKNOWN TAG  │ 63 F8 23 2D — pending registration
+2026-05-12 09:32:18  INFO      ACCESS GRANTED │ Amrik (63 F8 23 2D) at 2026-05-12 09:32:18
+2026-05-12 09:32:28  WARNING   UNKNOWN TAG  │ B9 50 F0 16 — pending registration
+2026-05-12 09:32:28  WARNING   UNKNOWN TAG  │ B9 50 F0 16 — pending registration
+2026-05-12 09:35:24  WARNING   UNKNOWN TAG  │ 08 4E 29 6C — pending registration
+2026-05-12 09:36:43  INFO      Shutdown requested.
+2026-05-12 09:36:44  INFO      Serial port closed.

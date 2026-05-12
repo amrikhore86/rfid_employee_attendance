@@ -2,29 +2,24 @@
 service.py — Hardware Interface Service
 ========================================
 Background process that reads RFID UIDs from the Arduino over
-serial, validates them against the database, logs successful
-access events, and plays per-employee audio feedback.
+serial, validates them against the database, and logs every scan
+(including unknown / blocked) as a typed event in the DB.
+
+Event types written to logs
+---------------------------
+  'access'  — registered Active employee; entry granted
+  'blocked' — registered Blocked employee; entry denied
+  'unknown' — UID not in employees table; registration needed
 
 Run independently of the Streamlit app:
     python service.py
 
-Architecture
-------------
-  Arduino (RFID reader)
-      │  Serial / USB
-      ▼
-  service.py  ──→  system.db  (logs + employee lookup)
-      │
-      └──→  pygame (audio feedback)
-      └──→  last_scan.txt  (IPC: signals Streamlit about new cards)
-
 Configuration
 -------------
-All tuneable constants are at the top of this file under the
-CONFIG section.  Adjust PORT to match your OS / device path:
-  Windows  →  'COM7', 'COM3', ...
-  Linux    →  '/dev/ttyUSB0', '/dev/ttyACM0', ...
-  macOS    →  '/dev/cu.usbmodem...'
+Edit the CONFIG dict below.  PORT must match your OS:
+  Windows  → 'COM7', 'COM3', ...
+  Linux    → '/dev/ttyUSB0', '/dev/ttyACM0', ...
+  macOS    → '/dev/cu.usbmodem...'
 """
 
 from __future__ import annotations
@@ -37,24 +32,22 @@ from datetime import datetime
 import pygame
 import serial
 
-from database import AccessDB, TIMESTAMP_FMT
+from database import AccessDB, EVENT_ACCESS, EVENT_BLOCKED, EVENT_UNKNOWN, TIMESTAMP_FMT
 
 # ── Configuration ─────────────────────────────────────────────────────────────
-
-CONFIG = {
-    "PORT":           "COM7",     # Serial port for Arduino
-    "BAUD":           9600,        # Must match Arduino sketch baud rate
-    "SERIAL_TIMEOUT": 1,           # Seconds to wait for a serial read
-    "LAST_SCAN_FILE": "last_scan.txt",  # IPC file for new-card registration
-    # Map UIDs → audio files; anything unmatched plays the default sound
+CONFIG: dict = {
+    "PORT":           "COM7",
+    "BAUD":           9600,
+    "SERIAL_TIMEOUT": 1,
+    "LAST_SCAN_FILE": "last_scan.txt",
+    # Map employee UIDs → audio clip paths (fallback to AUDIO_DEFAULT)
     "AUDIO_MAP": {
         "B9 50 F0 16": "sounds/1.mp3",
     },
     "AUDIO_DEFAULT": "sounds/2.mp3",
 }
 
-# ── Logging ────────────────────────────────────────────────────────────────────
-
+# ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s  %(levelname)-8s  %(message)s",
@@ -67,10 +60,10 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 
-# ── Audio helpers ──────────────────────────────────────────────────────────────
+# ── Audio helpers ─────────────────────────────────────────────────────────────
 
 def _init_audio() -> bool:
-    """Initialise pygame mixer.  Returns True on success."""
+    """Initialise pygame mixer. Returns True on success."""
     try:
         pygame.mixer.init()
         log.info("Audio subsystem initialised.")
@@ -81,66 +74,61 @@ def _init_audio() -> bool:
 
 
 def _play_sound(uid: str, audio_ready: bool) -> None:
-    """Play the audio file mapped to *uid*, or the default clip."""
+    """Play the audio clip mapped to *uid*, or the default clip."""
     if not audio_ready:
         return
-    sound_file = CONFIG["AUDIO_MAP"].get(uid, CONFIG["AUDIO_DEFAULT"])
-    if os.path.exists(sound_file):
+    path = CONFIG["AUDIO_MAP"].get(uid, CONFIG["AUDIO_DEFAULT"])
+    if os.path.exists(path):
         try:
-            pygame.mixer.music.load(sound_file)
+            pygame.mixer.music.load(path)
             pygame.mixer.music.play()
         except pygame.error as exc:
-            log.warning("Could not play '%s': %s", sound_file, exc)
+            log.warning("Could not play '%s': %s", path, exc)
     else:
-        log.debug("Sound file not found: %s", sound_file)
+        log.debug("Sound file not found: %s", path)
 
 
-# ── Card processing ────────────────────────────────────────────────────────────
+# ── Card processing ───────────────────────────────────────────────────────────
 
 def process_scan(uid: str, db: AccessDB, audio_ready: bool) -> None:
     """
-    Handle a single RFID scan event.
+    Handle one RFID scan event end-to-end.
 
-    Logic
-    -----
-    1. Look up the UID in the employees table.
-    2. Active employee → insert a log record and play audio.
-    3. Blocked employee → log the attempt; no entry granted.
-    4. Unknown UID → write to last_scan.txt so the Streamlit
-       Admin Dashboard can prompt registration.
+    Decision tree
+    -------------
+    1. Employee found + Active   → log 'access',  play audio.
+    2. Employee found + Blocked  → log 'blocked',  no audio, warn operator.
+    3. UID not in DB             → log 'unknown',  write last_scan.txt so
+                                   the Streamlit admin panel can register it.
 
-    Parameters
-    ----------
-    uid:         The raw UID string from the Arduino.
-    db:          Open database handle.
-    audio_ready: Whether pygame audio was successfully initialised.
+    All three outcomes are written to the logs table so the dashboard
+    can display a complete picture including unknown and blocked attempts.
     """
     employee = db.get_employee(uid)
 
     if employee is None:
-        # Signal the Streamlit admin panel about the new card
-        with open(CONFIG["LAST_SCAN_FILE"], "w") as fh:
+        # Unknown card — persist to DB and signal the dashboard
+        db.insert_log(uid, EVENT_UNKNOWN)
+        with open(CONFIG["LAST_SCAN_FILE"], "w", encoding="utf-8") as fh:
             fh.write(uid)
-        log.info("NEW TAG detected: %s  → pending registration", uid)
+        log.warning("UNKNOWN TAG  │ %s — pending registration", uid)
         return
 
     if employee.status == "Active":
-        db.insert_log(uid)
+        db.insert_log(uid, EVENT_ACCESS)
         ts = datetime.now().strftime(TIMESTAMP_FMT)
-        log.info("ACCESS GRANTED  │ %s (%s) at %s", employee.name, uid, ts)
+        log.info("ACCESS GRANTED │ %s (%s) at %s", employee.name, uid, ts)
         _play_sound(uid, audio_ready)
     else:
-        log.warning(
-            "ACCESS BLOCKED  │ %s (%s) attempted entry.", employee.name, uid
-        )
+        db.insert_log(uid, EVENT_BLOCKED)
+        log.warning("ACCESS BLOCKED │ %s (%s) attempted entry.", employee.name, uid)
 
 
-# ── Serial read loop ───────────────────────────────────────────────────────────
+# ── Serial input parser ───────────────────────────────────────────────────────
 
 def _parse_uid(line: str) -> str | None:
     """
-    Extract the UID from a line like ``Tag UID: B9 50 F0 16``.
-
+    Extract UID from a line like 'Tag UID: B9 50 F0 16'.
     Returns the UID string, or None if the line format doesn't match.
     """
     if "Tag UID:" not in line:
@@ -148,15 +136,13 @@ def _parse_uid(line: str) -> str | None:
     return line.split("Tag UID:", 1)[1].strip()
 
 
-def run_service() -> None:
-    """
-    Open the serial port and enter the scan loop.
+# ── Main service loop ─────────────────────────────────────────────────────────
 
-    Raises SystemExit on a fatal serial error.
-    """
+def run_service() -> None:
+    """Open the serial port and enter the scan loop until interrupted."""
     db = AccessDB()
     db.initialise()
-    log.info("Database initialised at system.db")
+    log.info("Database initialised.")
 
     audio_ready = _init_audio()
 
@@ -166,7 +152,11 @@ def run_service() -> None:
             CONFIG["BAUD"],
             timeout=CONFIG["SERIAL_TIMEOUT"],
         )
-        log.info("Hardware service started on %s @ %d baud", CONFIG["PORT"], CONFIG["BAUD"])
+        log.info(
+            "Hardware service running on %s @ %d baud. "
+            "Press Ctrl+C to stop.",
+            CONFIG["PORT"], CONFIG["BAUD"],
+        )
     except serial.SerialException as exc:
         log.critical(
             "Cannot open %s — %s\n"
@@ -178,17 +168,16 @@ def run_service() -> None:
     try:
         while True:
             if ser.in_waiting > 0:
-                raw   = ser.readline().decode("utf-8", errors="ignore").strip()
-                uid   = _parse_uid(raw)
+                raw = ser.readline().decode("utf-8", errors="ignore").strip()
+                uid = _parse_uid(raw)
                 if uid:
                     process_scan(uid, db, audio_ready)
     except KeyboardInterrupt:
-        log.info("Shutdown requested — closing serial port.")
+        log.info("Shutdown requested.")
     finally:
         ser.close()
+        log.info("Serial port closed.")
 
-
-# ── Entry point ────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     run_service()
